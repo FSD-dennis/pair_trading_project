@@ -1,0 +1,25 @@
+seed: 42
+
+data:
+  start: "2018-01-01"
+  end: "2025-12-31"
+  auto_adjust: true
+  min_non_missing_ratio: 0.95
+
+portfolio:
+  initial_cash: 100000
+  commission: 0.001
+  allocation_per_pair: 0.20
+
+screening:
+  screening_lookback_days: 756
+  top_n_pairs: 5
+  rebalance_frequency: "QE"
+  min_obs: 504
+  max_pairs_to_test: null
+
+strategy:
+  trade_lookback_days: 60
+  entry_z: 2.0
+  exit_z: 0.0
+  stop_z: 4.0

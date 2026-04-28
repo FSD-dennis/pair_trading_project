@@ -1,0 +1,9 @@
+.venv
+data
+logs
+src
+__pycache__
+**/__pycache__
+**/**/__pycache__
+**/**/**/__pycache__
+FULL_CODE.md
