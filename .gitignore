@@ -1,9 +1,13 @@
 .venv
 data
 logs
-src
+src/pairs_trading_backtrader.egg-info
 __pycache__
 **/__pycache__
 **/**/__pycache__
 **/**/**/__pycache__
 FULL_CODE.md
+.pytest_cache
+logs
+outputs/report
+

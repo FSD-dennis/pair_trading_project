@@ -1,92 +1,84 @@
 # Pairs Trading Backtest Report
 
-## 1. Methodology
+This report evaluates a rolling pairs-trading strategy on S&P 500 equities from 2018-01-01 through 2025-12-31 and then adds a machine-learning filter on top of the baseline entry rule. The baseline strategy screens pairs with an Engle-Granger cointegration test, estimates hedge ratios with OLS, and trades the top-ranked pairs in the next quarter. The ML layer is a second-stage filter: it does not replace the spread signal, but decides whether a valid baseline entry is worth taking.
 
-This project implements a rolling quarterly cointegration pairs-trading workflow.
+## 1. Why ML May Help Pairs Trading
 
-At each rebalance date, the system uses only historical prices before that date. It screens candidate pairs with an Engle-Granger cointegration test, estimates a hedge ratio using OLS, selects the top pairs by p-value, and trades those pairs only in the next forward quarter.
+Pairs trading is a relative-value strategy: instead of predicting market direction, it bets that a temporary spread between related assets will revert. The standard version is simple and appealing. If the spread z-score becomes large enough, enter the trade; when the spread returns toward its mean, exit.
 
-This avoids the incorrect approach of selecting pairs once using the full sample and then pretending those pairs were known in earlier years.
+The problem is that identical z-scores can mean very different things in different regimes. A spread may be noisy, trending, structurally broken, or heavily exposed to macro moves even if it still passes a statistical screen. ML may help because it can convert the entry decision from a fixed threshold into a conditional probability estimate. In this project, the model scores only the information available at entry time and acts as a trade-quality filter rather than a price forecaster.
 
-## 2. Data
+## 2. Feature Design
 
-Data is downloaded from Yahoo Finance through yfinance and cached locally. OHLCV files are cleaned, aligned, forward-filled after each ticker begins trading, and filtered by missing-value ratio.
+The feature set was designed to capture why a spread might revert or fail. All features are measured at entry time only, which avoids look-ahead bias.
 
-Limitation: using current S&P 500 constituents can introduce survivorship bias. A production-grade study should use point-in-time constituents.
+- `zscore`: distance of the spread from its rolling mean.
+- `spread_vol`: recent spread volatility, which helps identify unstable setups.
+- `hedge_ratio`: relative loading between the two legs.
+- `pair_corr`: short-run co-movement of the assets.
+- `sector_match`: crude proxy for economic relatedness.
+- `market_beta`: sensitivity of spread returns to SPY.
+- `ret_a_10d` and `ret_b_10d`: short-term momentum in each leg.
 
-## 3. Strategy
+Together these features move the decision beyond spread distance alone. They add information about stability, co-movement, market regime, and whether the divergence looks more like temporary mispricing or trend continuation.
 
-For each selected pair:
+## 3. Model Choice
 
-- Spread = log(A) - intercept - hedge_ratio * log(B)
-- If spread z-score > +2: short A and long B
-- If spread z-score < -2: long A and short B
-- Exit when spread reverts to the rolling mean
-- Position sizes are designed to be approximately dollar-neutral
+The default model is logistic regression, with a random forest available as a configuration option. Logistic regression is the better default here because the dataset is small: the final run produced 24 completed trades, with 18 used for training and 6 held out for testing. A simple classifier with direct probability output is more defensible than a high-variance nonlinear model on a sample this small.
 
-Rolling z-score statistics are based on prior observations only.
+It also fits the actual task. The strategy does not need a precise profit forecast; it only needs to decide whether a trade is more likely than not to be profitable. The pipeline therefore uses constant-value imputation, feature scaling, and logistic regression, then accepts trades only when predicted profit probability is at least 0.50. Training and testing are split chronologically rather than randomly so the evaluation remains out of sample.
 
-## 4. Results
+## 4. Backtest Results
 
-|   total_return |        cagr |   annualized_sharpe |   max_drawdown |   signal_exit_rate_proxy |   n_days |
-|---------------:|------------:|--------------------:|---------------:|-------------------------:|---------:|
-|    7.58407e-05 | 1.31904e-05 |           0.0191735 |    -0.00145982 |                0.0357143 |     1446 |
+The backtest uses a rolling quarterly design. At each rebalance, the strategy uses only prior data to test cointegration, estimate hedge ratios, and select the top five pairs. Those pairs are then traded only in the next quarter, which avoids the unrealistic shortcut of choosing pairs once on the full sample.
 
-## 5. Selected Pair Samples
+These numbers show that the baseline strategy found some profitable trades, but not a robust edge across the full sample. Stable and economically intuitive pairs did appear, yet the portfolio as a whole remained nearly flat. That is exactly the setting where an ML filter may add value: not by inventing signals, but by being more selective about which baseline signals deserve capital.
 
-| rebalance_date      | trade_start         | trade_end           |   rank | ticker_a   | ticker_b   |      pvalue |   hedge_ratio |
-|:--------------------|:--------------------|:--------------------|-------:|:-----------|:-----------|------------:|--------------:|
-| 2020-03-31 00:00:00 | 2020-03-31 00:00:00 | 2020-06-30 00:00:00 |      1 | CAT        | GS         | 8.29724e-05 |     0.627846  |
-| 2020-03-31 00:00:00 | 2020-03-31 00:00:00 | 2020-06-30 00:00:00 |      2 | CAT        | GE         | 0.000434901 |     0.353745  |
-| 2020-03-31 00:00:00 | 2020-03-31 00:00:00 | 2020-06-30 00:00:00 |      3 | CAT        | MS         | 0.000853751 |     0.690419  |
-| 2020-03-31 00:00:00 | 2020-03-31 00:00:00 | 2020-06-30 00:00:00 |      4 | LIN        | MA         | 0.0011514   |     0.604485  |
-| 2020-03-31 00:00:00 | 2020-03-31 00:00:00 | 2020-06-30 00:00:00 |      5 | ORCL       | PEP        | 0.00180787  |     0.559095  |
-| 2020-06-30 00:00:00 | 2020-06-30 00:00:00 | 2020-09-30 00:00:00 |      1 | CAT        | GE         | 0.000197293 |     0.320385  |
-| 2020-06-30 00:00:00 | 2020-06-30 00:00:00 | 2020-09-30 00:00:00 |      2 | LIN        | MA         | 0.000639043 |     0.60463   |
-| 2020-06-30 00:00:00 | 2020-06-30 00:00:00 | 2020-09-30 00:00:00 |      3 | ORCL       | PG         | 0.0019303   |     0.330767  |
-| 2020-06-30 00:00:00 | 2020-06-30 00:00:00 | 2020-09-30 00:00:00 |      4 | CAT        | MSFT       | 0.00194084  |    -0.160052  |
-| 2020-06-30 00:00:00 | 2020-06-30 00:00:00 | 2020-09-30 00:00:00 |      5 | CAT        | PG         | 0.00216686  |    -0.181322  |
-| 2020-09-30 00:00:00 | 2020-09-30 00:00:00 | 2020-12-31 00:00:00 |      1 | ACN        | QCOM       | 0.000966916 |     0.559746  |
-| 2020-09-30 00:00:00 | 2020-09-30 00:00:00 | 2020-12-31 00:00:00 |      2 | AVGO       | ORCL       | 0.00102158  |     1.59003   |
-| 2020-09-30 00:00:00 | 2020-09-30 00:00:00 | 2020-12-31 00:00:00 |      3 | ORCL       | PG         | 0.00115525  |     0.343498  |
-| 2020-09-30 00:00:00 | 2020-09-30 00:00:00 | 2020-12-31 00:00:00 |      4 | ORCL       | PEP        | 0.00189649  |     0.587793  |
-| 2020-09-30 00:00:00 | 2020-09-30 00:00:00 | 2020-12-31 00:00:00 |      5 | JNJ        | MSFT       | 0.00227914  |     0.219615  |
-| 2020-12-31 00:00:00 | 2020-12-31 00:00:00 | 2021-03-31 00:00:00 |      1 | QCOM       | SPY        | 0.00020413  |     2.61183   |
-| 2020-12-31 00:00:00 | 2020-12-31 00:00:00 | 2021-03-31 00:00:00 |      2 | AVGO       | ORCL       | 0.00049149  |     1.80949   |
-| 2020-12-31 00:00:00 | 2020-12-31 00:00:00 | 2021-03-31 00:00:00 |      3 | ACN        | LIN        | 0.00145485  |     0.891161  |
-| 2020-12-31 00:00:00 | 2020-12-31 00:00:00 | 2021-03-31 00:00:00 |      4 | IBM        | JNJ        | 0.00202135  |    -0.119766  |
-| 2020-12-31 00:00:00 | 2020-12-31 00:00:00 | 2021-03-31 00:00:00 |      5 | ORCL       | PEP        | 0.00229176  |     0.637699  |
-| 2021-03-31 00:00:00 | 2021-03-31 00:00:00 | 2021-06-30 00:00:00 |      1 | AVGO       | ORCL       | 0.000401868 |     1.96633   |
-| 2021-03-31 00:00:00 | 2021-03-31 00:00:00 | 2021-06-30 00:00:00 |      2 | ACN        | LIN        | 0.00136128  |     0.935217  |
-| 2021-03-31 00:00:00 | 2021-03-31 00:00:00 | 2021-06-30 00:00:00 |      3 | MA         | PEP        | 0.00153929  |     1.58421   |
-| 2021-03-31 00:00:00 | 2021-03-31 00:00:00 | 2021-06-30 00:00:00 |      4 | QCOM       | SPY        | 0.00172839  |     2.52133   |
-| 2021-03-31 00:00:00 | 2021-03-31 00:00:00 | 2021-06-30 00:00:00 |      5 | IBM        | MA         | 0.00271058  |     0.0506444 |
-| 2021-06-30 00:00:00 | 2021-06-30 00:00:00 | 2021-09-30 00:00:00 |      1 | HD         | META       | 0.000495882 |     0.794015  |
-| 2021-06-30 00:00:00 | 2021-06-30 00:00:00 | 2021-09-30 00:00:00 |      2 | BLK        | GOOGL      | 0.000642568 |     1.02673   |
-| 2021-06-30 00:00:00 | 2021-06-30 00:00:00 | 2021-09-30 00:00:00 |      3 | BLK        | GOOG       | 0.000788756 |     0.997841  |
-| 2021-06-30 00:00:00 | 2021-06-30 00:00:00 | 2021-09-30 00:00:00 |      4 | LIN        | META       | 0.000914088 |     0.819411  |
-| 2021-06-30 00:00:00 | 2021-06-30 00:00:00 | 2021-09-30 00:00:00 |      5 | ACN        | LIN        | 0.00140403  |     0.961997  |
+The held-out comparison was more encouraging. The ML filter reduced held-out trades from 6 to 2, raised win rate from 50.0% to 100.0%, and achieved 83.33% prediction accuracy on the out-of-sample trades. The headline return stayed unchanged at the reported precision, so this should be treated as promising evidence rather than definitive proof.
 
-## 6. Interpretation Notes
+| metric            | value    |
+|:------------------|:---------|
+| Total return      | 0.0076%  |
+| CAGR              | 0.0013%  |
+| Annualized Sharpe | 0.0135   |
+| Max drawdown      | -0.1946% |
+| Completed trades  | 24       |
+| Win rate          | 37.5%    |
 
-Discuss:
+| strategy                | return   |   Sharpe | max drawdown   |   trades | win rate   |
+|:------------------------|:---------|---------:|:---------------|---------:|:-----------|
+| original test window    | 0.0076%  |   0.0816 | -0.0488%       |        6 | 50.0%      |
+| ml filtered test window | 0.0076%  |   0.0857 | -0.0488%       |        2 | 100.0%     |
 
-- Which pairs had stable mean reversion.
-- Which pairs broke down.
-- Whether pairs came from related sectors.
-- Whether earnings, macro shocks, or sector rotation caused structural breaks.
-- Whether the hedge ratio stayed stable.
+![Figure 1. Original vs ML-Filtered Equity Curve](../plots/equity_curve_comparison.png)
 
-## 7. Generated Files
+*Figure 1. Original vs ML-filtered equity curve in the held-out test window.*
 
-- `outputs/screens/rolling_selected_pairs.csv`
-- `outputs/results/combined_metrics.csv`
-- `outputs/results/combined_equity_curve.csv`
-- `outputs/plots/combined_equity_curve.png`
-- `outputs/plots/combined_drawdown.png`
+## 5. When ML Helped
 
-## 8. References to mention in final write-up
+The clearest success case for ML was trade rejection. In the held-out window, the classifier correctly filtered out losing trades that the baseline strategy would have taken.
 
-- Engle-Granger cointegration test
-- Backtrader Cerebro, data feeds, analyzers, commission
-- yfinance data download and caching
+The strongest accepted winner was XLE/XLV 2025 Q2 with PnL 292.20. The most valuable rejection was BRK-B/JPM 2025 Q1, a losing trade with PnL -100.06.
+
+| trade              |   predicted probability | model action   |   realized PnL | interpretation                    |
+|:-------------------|------------------------:|:---------------|---------------:|:----------------------------------|
+| GOOG/GOOGL 2024 Q3 |                  0.0902 | reject         |         -15.21 | Correctly avoided a losing trade  |
+| BLK/WMT 2025 Q1    |                  0.1794 | reject         |         -38.05 | Correctly avoided a losing trade  |
+| BRK-B/JPM 2025 Q1  |                  0.3238 | reject         |        -100.06 | Correctly avoided a losing trade  |
+| GOOG/GOOGL 2025 Q1 |                  0.0875 | reject         |          44.33 | Missed a profitable trade         |
+| XLE/XLV 2025 Q2    |                  0.6193 | accept         |         292.2  | Correctly kept a profitable trade |
+| MA/NFLX 2025 Q3    |                  0.8243 | accept         |          37.92 | Correctly kept a profitable trade |
+
+## 6. When ML Failed
+
+The main failure case was a false negative. The model rejected GOOG/GOOGL 2025 Q1 with predicted profit probability 0.0875, yet the trade finished with PnL 44.33. That miss shows the filter can become too conservative when training data are scarce.
+
+There are broader limits as well. A small training sample is not much information for learning robust decision rules in finance, some losses are driven by regime shifts rather than ordinary spread noise, and features such as `sector_match` carried little information in this run because executed trades showed almost no variation on that signal. The result is a filter that improved hit rate but may still over-prune the opportunity set.
+
+![Figure 2. Prediction Accuracy Confusion Matrix](../plots/prediction_accuracy.png)
+
+*Figure 2. Prediction accuracy confusion matrix on the held-out trades.*
+
+## 7. Conclusion
+
+This project shows why ML can be a useful supplement to pairs trading but not a replacement for sound statistical design. The baseline rolling strategy was nearly flat, which supports the idea that a simple z-score rule is not selective enough on its own. The ML layer improved out-of-sample trade quality by avoiding losers and keeping winners, but it also missed at least one profitable trade and was trained on a very small sample. The right conclusion is therefore moderate: ML looks useful as a trade-selection layer, but it needs more data and longer out-of-sample testing before it can be treated as a robust source of edge.

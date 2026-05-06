@@ -23,3 +23,10 @@ strategy:
   entry_z: 2.0
   exit_z: 0.0
   stop_z: 4.0
+
+ml:
+  enabled: true
+  market_ticker: "SPY"
+  model_type: "logistic_regression"
+  train_fraction: 0.70
+  probability_threshold: 0.50
